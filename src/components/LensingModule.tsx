@@ -9,6 +9,7 @@ import {
 } from 'lucide-react';
 import {
   analyzeLensing,
+  computeFermatContours,
   DEFAULT_LENS_PARAMS,
   LensParams,
   LensProfile,
@@ -16,17 +17,23 @@ import {
   sersicBrightness,
 } from '../physics/lensing';
 import { exportCanvasPNG, exportCSV, exportJSON } from '../utils/export';
+import { SnapshotDraft } from '../utils/notebook';
 import { useCanvasDPR } from '../utils/useCanvasDPR';
 
 const FOV_HALF = 2.6; // arcsec half-width
 
-export const LensingModule: React.FC = () => {
+interface LensingModuleProps {
+  snapshotGetterRef?: React.MutableRefObject<(() => SnapshotDraft) | null>;
+}
+
+export const LensingModule: React.FC<LensingModuleProps> = ({ snapshotGetterRef }) => {
   const [params, setParams] = useState<LensParams>(DEFAULT_LENS_PARAMS);
   const [isPlaying, setIsPlaying] = useState(false);
   const [showCriticals, setShowCriticals] = useState(true);
   const [showCaustics, setShowCaustics] = useState(true);
   const [showImageMarkers, setShowImageMarkers] = useState(true);
   const [showSourcePlane, setShowSourcePlane] = useState(true);
+  const [showFermatContours, setShowFermatContours] = useState(false);
 
   const containerRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -37,6 +44,36 @@ export const LensingModule: React.FC = () => {
   const dims = useCanvasDPR(containerRef, 1.0);
 
   const summary = useMemo(() => analyzeLensing(params, FOV_HALF), [params]);
+  const fermatContours = useMemo(
+    () =>
+      showFermatContours
+        ? computeFermatContours(params, summary.images, FOV_HALF, 72)
+        : [],
+    [showFermatContours, params, summary.images]
+  );
+
+  useEffect(() => {
+    if (!snapshotGetterRef) return;
+    snapshotGetterRef.current = () => ({
+      module: 'lensing',
+      title: `${params.profile.toUpperCase()} Lens (θE=${params.thetaE.toFixed(2)}")`,
+      parameters: {
+        profile: params.profile,
+        thetaE_arcsec: params.thetaE,
+        betaX_arcsec: params.betaX,
+        betaY_arcsec: params.betaY,
+        ellipticity: params.ellipticity,
+        shear: params.shear,
+        nfwScaleTheta_arcsec: params.nfwScaleTheta ?? 0.85,
+      },
+      metrics: {
+        imagesSolved: summary.images.length,
+        totalMagnification: Number(summary.totalMagnification.toFixed(3)),
+        isEinsteinRing: summary.isEinsteinRing ? 'Yes' : 'No',
+        nfwKappaS: summary.nfwKappaS !== undefined ? Number(summary.nfwKappaS.toFixed(3)) : 'N/A',
+      },
+    });
+  }, [snapshotGetterRef, params, summary]);
 
   // Animation loop: orbits source around caustic when playing
   useEffect(() => {
@@ -148,6 +185,23 @@ export const LensingModule: React.FC = () => {
       ctx.stroke();
     }
 
+    // Fermat Potential tau(theta) iso-contours
+    if (showFermatContours && fermatContours.length > 0) {
+      for (const contour of fermatContours) {
+        ctx.strokeStyle = contour.isCriticalLevel
+          ? 'rgba(232, 121, 249, 0.72)'
+          : 'rgba(148, 163, 184, 0.28)';
+        ctx.lineWidth = contour.isCriticalLevel ? 1.4 : 0.9;
+        for (const seg of contour.segments) {
+          if (seg.length < 2) continue;
+          ctx.beginPath();
+          ctx.moveTo(toPxX(seg[0].x), toPxY(seg[0].y));
+          ctx.lineTo(toPxX(seg[1].x), toPxY(seg[1].y));
+          ctx.stroke();
+        }
+      }
+    }
+
     // Critical curves (det A = 0)
     if (showCriticals) {
       ctx.strokeStyle = 'rgba(56, 189, 248, 0.85)';
@@ -231,7 +285,7 @@ export const LensingModule: React.FC = () => {
     ctx.font = '11px ui-monospace, monospace';
     ctx.fillText(`FOV: ±${FOV_HALF.toFixed(1)}"`, 10, 18);
     ctx.restore();
-  }, [dims, params, summary, showCriticals, showCaustics, showImageMarkers, showSourcePlane]);
+  }, [dims, params, summary, fermatContours, showCriticals, showCaustics, showImageMarkers, showSourcePlane, showFermatContours]);
 
   // Pointer dragging on sky canvas to move source (betaX, betaY)
   const updateSourceFromPointer = (clientX: number, clientY: number) => {
@@ -249,7 +303,7 @@ export const LensingModule: React.FC = () => {
     }));
   };
 
-  const handlePreset = (kind: 'ring' | 'cross' | 'arc') => {
+  const handlePreset = (kind: 'ring' | 'cross' | 'arc' | 'nfw') => {
     setIsPlaying(false);
     if (kind === 'ring') {
       setParams({
@@ -270,6 +324,17 @@ export const LensingModule: React.FC = () => {
         ellipticity: 0.3,
         shear: 0.09,
         shearAngleDeg: 18,
+        sourceRadius: 0.11,
+      });
+    } else if (kind === 'nfw') {
+      setShowFermatContours(true);
+      setParams({
+        ...DEFAULT_LENS_PARAMS,
+        profile: 'nfw',
+        thetaE: 1.35,
+        nfwScaleTheta: 0.85,
+        betaX: 0.12,
+        betaY: 0.04,
         sourceRadius: 0.11,
       });
     } else {
@@ -378,6 +443,13 @@ export const LensingModule: React.FC = () => {
           >
             Preset: Giant Tangential Arc
           </button>
+          <button
+            className="btn btn-chip"
+            type="button"
+            onClick={() => handlePreset('nfw')}
+          >
+            Preset: NFW DM Halo + Fermat
+          </button>
         </div>
 
         <div className="canvas-frame" ref={containerRef}>
@@ -439,6 +511,7 @@ export const LensingModule: React.FC = () => {
                 <option value="point">Point Mass (Schwarzschild)</option>
                 <option value="sis">Singular Isothermal Sphere (SIS)</option>
                 <option value="elliptical">Elliptical SIE + Quadrupole Shear</option>
+                <option value="nfw">NFW Dark Matter Halo</option>
               </select>
             </div>
 
@@ -489,6 +562,25 @@ export const LensingModule: React.FC = () => {
                 />
               </div>
             </div>
+
+            {params.profile === 'nfw' && (
+              <div className="control-group">
+                <div className="control-label">
+                  <span>NFW Scale Radius θ_s (κ_s = {(summary.nfwKappaS ?? 0).toFixed(3)})</span>
+                  <span className="control-value">{(params.nfwScaleTheta ?? 0.85).toFixed(2)}&Prime;</span>
+                </div>
+                <input
+                  type="range"
+                  min={0.3}
+                  max={2.2}
+                  step={0.05}
+                  value={params.nfwScaleTheta ?? 0.85}
+                  onChange={(e) =>
+                    setParams((p) => ({ ...p, nfwScaleTheta: parseFloat(e.target.value) }))
+                  }
+                />
+              </div>
+            )}
 
             {params.profile === 'elliptical' && (
               <>
@@ -609,6 +701,14 @@ export const LensingModule: React.FC = () => {
                 />
                 Unlensed Ghost
               </label>
+              <label className="toggle-label">
+                <input
+                  type="checkbox"
+                  checked={showFermatContours}
+                  onChange={(e) => setShowFermatContours(e.target.checked)}
+                />
+                Fermat τ(θ) Contours
+              </label>
             </div>
           </div>
         </div>
@@ -669,7 +769,11 @@ export const LensingModule: React.FC = () => {
                       <span
                         className={`badge ${im.parity > 0 ? 'badge-pass' : 'badge-fail'}`}
                       >
-                        {im.parity > 0 ? '+1 (Min)' : '−1 (Saddle)'}
+                        {im.extremumType === 'max'
+                          ? '+1 (Max)'
+                          : im.parity > 0
+                            ? '+1 (Min)'
+                            : '−1 (Saddle)'}
                       </span>
                     </td>
                   </tr>

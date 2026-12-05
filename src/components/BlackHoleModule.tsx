@@ -17,13 +17,21 @@ import {
   sweepPhotonBundle,
 } from '../physics/blackHole';
 import { exportCanvasPNG, exportCSV, exportJSON } from '../utils/export';
+import { SnapshotDraft } from '../utils/notebook';
 import { useCanvasDPR } from '../utils/useCanvasDPR';
 
-export const BlackHoleModule: React.FC = () => {
+interface BlackHoleModuleProps {
+  snapshotGetterRef?: React.MutableRefObject<(() => SnapshotDraft) | null>;
+}
+
+export const BlackHoleModule: React.FC<BlackHoleModuleProps> = ({
+  snapshotGetterRef,
+}) => {
   const [spin, setSpin] = useState(0.85);
   const [probeImpactB, setProbeImpactB] = useState(5.25);
   const [particleType, setParticleType] = useState<'photon' | 'massive'>('photon');
-  const [massiveEnergy, setMassiveEnergy] = useState(1.015);
+  const [massiveEnergy, setMassiveEnergy] = useState(0.966);
+  const [showPhotonBundle, setShowPhotonBundle] = useState(true);
   const [inclinationDeg, setInclinationDeg] = useState(78);
   const [probeRadius, setProbeRadius] = useState(3.2);
   const [bundleCount, setBundleCount] = useState(19);
@@ -51,9 +59,9 @@ export const BlackHoleModule: React.FC = () => {
         impactParameter: probeImpactB,
         particleType,
         energy: massiveEnergy,
-        rStart: particleType === 'photon' ? 20 : 15,
+        rStart: particleType === 'photon' ? 20 : 14,
         rEscape: 23,
-        maxSteps: 1600,
+        maxSteps: particleType === 'massive' ? 5200 : 1600,
       }),
     [spin, probeImpactB, particleType, massiveEnergy]
   );
@@ -71,6 +79,38 @@ export const BlackHoleModule: React.FC = () => {
     () => gravitationalRedshift(Math.max(probeRadius, landmarks.eventHorizon + 0.05), spin),
     [probeRadius, landmarks.eventHorizon, spin]
   );
+
+  useEffect(() => {
+    if (!snapshotGetterRef) return;
+    snapshotGetterRef.current = () => ({
+      module: 'blackhole',
+      title: `Kerr a=${spin.toFixed(2)} ${particleType === 'massive' ? 'Massive Orbit' : 'Photon Probe'}`,
+      parameters: {
+        spin_a_M: spin,
+        particleType,
+        impact_or_Lz: probeImpactB,
+        energy_E: particleType === 'massive' ? massiveEnergy : 1,
+        inclination_deg: inclinationDeg,
+      },
+      metrics: {
+        outcome: probeTrace.outcome,
+        eventHorizon_M: Number(landmarks.eventHorizon.toFixed(3)),
+        iscoPrograde_M: Number(landmarks.iscoPrograde.toFixed(3)),
+        minRadius_M: Number(probeTrace.minRadius.toFixed(3)),
+        precession_deg_per_orbit: Number(probeTrace.periapsisPrecessionDeg.toFixed(2)),
+        radialOrbits: probeTrace.radialOrbitsCompleted,
+      },
+    });
+  }, [
+    snapshotGetterRef,
+    spin,
+    particleType,
+    probeImpactB,
+    massiveEnergy,
+    inclinationDeg,
+    probeTrace,
+    landmarks,
+  ]);
 
   // Animation loop
   useEffect(() => {
@@ -189,37 +229,39 @@ export const BlackHoleModule: React.FC = () => {
     ctx.stroke();
 
     // Draw swept photon bundle
-    for (const trace of bundle) {
-      if (trace.points.length < 2) continue;
-      ctx.strokeStyle =
-        trace.outcome === 'captured'
-          ? 'rgba(251, 113, 133, 0.42)'
-          : 'rgba(56, 189, 248, 0.42)';
-      ctx.lineWidth = 1.2;
-      ctx.beginPath();
-      ctx.moveTo(toX(trace.points[0].x), toY(trace.points[0].y));
-      for (let i = 1; i < trace.points.length; i++) {
-        ctx.lineTo(toX(trace.points[i].x), toY(trace.points[i].y));
-      }
-      ctx.stroke();
-
-      // Animated photon pulse along each geodesic
-      const idx = Math.min(
-        trace.points.length - 1,
-        Math.floor(animProgress * (trace.points.length - 1))
-      );
-      const pt = trace.points[idx];
-      if (Math.hypot(pt.x, pt.y) < rFov * 1.15) {
-        ctx.fillStyle = trace.outcome === 'captured' ? '#fb7185' : '#7dd3fc';
+    if (showPhotonBundle) {
+      for (const trace of bundle) {
+        if (trace.points.length < 2) continue;
+        ctx.strokeStyle =
+          trace.outcome === 'captured'
+            ? 'rgba(251, 113, 133, 0.42)'
+            : 'rgba(56, 189, 248, 0.42)';
+        ctx.lineWidth = 1.2;
         ctx.beginPath();
-        ctx.arc(toX(pt.x), toY(pt.y), 2.1, 0, Math.PI * 2);
-        ctx.fill();
+        ctx.moveTo(toX(trace.points[0].x), toY(trace.points[0].y));
+        for (let i = 1; i < trace.points.length; i++) {
+          ctx.lineTo(toX(trace.points[i].x), toY(trace.points[i].y));
+        }
+        ctx.stroke();
+
+        // Animated photon pulse along each geodesic
+        const idx = Math.min(
+          trace.points.length - 1,
+          Math.floor(animProgress * (trace.points.length - 1))
+        );
+        const pt = trace.points[idx];
+        if (Math.hypot(pt.x, pt.y) < rFov * 1.15) {
+          ctx.fillStyle = trace.outcome === 'captured' ? '#fb7185' : '#7dd3fc';
+          ctx.beginPath();
+          ctx.arc(toX(pt.x), toY(pt.y), 2.1, 0, Math.PI * 2);
+          ctx.fill();
+        }
       }
     }
 
     // Highlighted single probe geodesic
     if (probeTrace.points.length >= 2) {
-      ctx.strokeStyle = '#fbbf24';
+      ctx.strokeStyle = particleType === 'massive' ? '#34d399' : '#fbbf24';
       ctx.lineWidth = 2.4;
       ctx.beginPath();
       ctx.moveTo(toX(probeTrace.points[0].x), toY(probeTrace.points[0].y));
@@ -228,14 +270,24 @@ export const BlackHoleModule: React.FC = () => {
       }
       ctx.stroke();
 
+      // Periapsis markers for massive rosette/zoom-whirl orbits
+      if (probeTrace.periapsisPoints.length > 0) {
+        ctx.fillStyle = '#f472b6';
+        for (const peri of probeTrace.periapsisPoints) {
+          ctx.beginPath();
+          ctx.arc(toX(peri.x), toY(peri.y), 3.4, 0, Math.PI * 2);
+          ctx.fill();
+        }
+      }
+
       const pIdx = Math.min(
         probeTrace.points.length - 1,
         Math.floor(animProgress * (probeTrace.points.length - 1))
       );
       const pPt = probeTrace.points[pIdx];
-      ctx.fillStyle = '#fef08a';
+      ctx.fillStyle = particleType === 'massive' ? '#6ee7b7' : '#fef08a';
       ctx.beginPath();
-      ctx.arc(toX(pPt.x), toY(pPt.y), 4.2, 0, Math.PI * 2);
+      ctx.arc(toX(pPt.x), toY(pPt.y), 4.4, 0, Math.PI * 2);
       ctx.fill();
     }
 
@@ -249,7 +301,7 @@ export const BlackHoleModule: React.FC = () => {
     ctx.fillText(`r_ISCO=${landmarks.iscoPrograde.toFixed(2)}M`, 10, 50);
 
     ctx.restore();
-  }, [geoDims, landmarks, bundle, probeTrace, spin, animProgress]);
+  }, [geoDims, landmarks, bundle, probeTrace, spin, animProgress, showPhotonBundle, particleType]);
 
   // 2. Render Relativistic Accretion Disk & Kerr Shadow
   useEffect(() => {
@@ -427,7 +479,8 @@ export const BlackHoleModule: React.FC = () => {
                   setSpin(0.85);
                   setProbeImpactB(5.25);
                   setParticleType('photon');
-                  setMassiveEnergy(1.015);
+                  setMassiveEnergy(0.966);
+                  setShowPhotonBundle(true);
                   setInclinationDeg(78);
                   setProbeRadius(3.2);
                   setAnimProgress(0.65);
@@ -536,12 +589,51 @@ export const BlackHoleModule: React.FC = () => {
                   className={`btn btn-chip ${particleType === 'massive' ? 'active' : ''}`}
                   onClick={() => {
                     setParticleType('massive');
-                    setProbeImpactB(4.1);
+                    setSpin(0);
+                    setMassiveEnergy(0.966);
+                    setProbeImpactB(3.92);
                   }}
                 >
                   Massive Particle (Timelike δ=1)
                 </button>
               </div>
+              {particleType === 'massive' && (
+                <div className="toolbar" style={{ marginTop: 4 }}>
+                  <button
+                    type="button"
+                    className="btn btn-chip"
+                    onClick={() => {
+                      setSpin(0);
+                      setMassiveEnergy(0.966);
+                      setProbeImpactB(3.92);
+                    }}
+                  >
+                    Preset: Precessing Rosette
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-chip"
+                    onClick={() => {
+                      setSpin(0.75);
+                      setMassiveEnergy(0.962);
+                      setProbeImpactB(3.04);
+                    }}
+                  >
+                    Preset: Kerr Zoom-Whirl
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-chip"
+                    onClick={() => {
+                      setSpin(0);
+                      setMassiveEnergy(0.972);
+                      setProbeImpactB(3.35);
+                    }}
+                  >
+                    Preset: Plunge Capture
+                  </button>
+                </div>
+              )}
             </div>
 
             <div className="control-group">
@@ -557,7 +649,7 @@ export const BlackHoleModule: React.FC = () => {
                 type="range"
                 min={-10}
                 max={10}
-                step={0.05}
+                step={particleType === 'massive' ? 0.02 : 0.05}
                 value={probeImpactB}
                 onChange={(e) => setProbeImpactB(parseFloat(e.target.value))}
               />
@@ -571,14 +663,25 @@ export const BlackHoleModule: React.FC = () => {
                 </div>
                 <input
                   type="range"
-                  min={0.93}
-                  max={1.18}
-                  step={0.005}
+                  min={0.90}
+                  max={1.15}
+                  step={0.002}
                   value={massiveEnergy}
                   onChange={(e) => setMassiveEnergy(parseFloat(e.target.value))}
                 />
               </div>
             )}
+
+            <div className="toggle-row">
+              <label className="toggle-label">
+                <input
+                  type="checkbox"
+                  checked={showPhotonBundle}
+                  onChange={(e) => setShowPhotonBundle(e.target.checked)}
+                />
+                Show Photon Ray Bundle
+              </label>
+            </div>
 
             <div className="control-group">
               <div className="control-label">
@@ -667,13 +770,21 @@ export const BlackHoleModule: React.FC = () => {
               <div className="stat-val tabular-nums">{probeRedshift.zamoFactor.toFixed(3)}</div>
             </div>
             <div className="stat-box">
-              <div className="stat-label">Probe r_min</div>
-              <div className="stat-val tabular-nums">{probeTrace.minRadius.toFixed(3)} M</div>
+              <div className="stat-label">Probe r_min / r_apo</div>
+              <div className="stat-val tabular-nums">
+                {probeTrace.minRadius.toFixed(2)} / {probeTrace.apoapsisRadius.toFixed(1)} M
+              </div>
             </div>
             <div className="stat-box">
-              <div className="stat-label">Deflection Δφ</div>
-              <div className="stat-val tabular-nums">
-                {((probeTrace.deflectionAngleRad * 180) / Math.PI).toFixed(1)}°
+              <div className="stat-label">
+                {particleType === 'massive' ? 'Precession Δφ / Orbit' : 'Deflection Δφ'}
+              </div>
+              <div className="stat-val tabular-nums" style={{ color: '#34d399' }}>
+                {particleType === 'massive'
+                  ? probeTrace.radialOrbitsCompleted > 0
+                    ? `+${probeTrace.periapsisPrecessionDeg.toFixed(1)}° (${probeTrace.radialOrbitsCompleted} orb)`
+                    : 'N/A (unbound)'
+                  : `${((probeTrace.deflectionAngleRad * 180) / Math.PI).toFixed(1)}°`}
               </div>
             </div>
           </div>

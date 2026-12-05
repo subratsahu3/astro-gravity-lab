@@ -96,4 +96,25 @@ describe('Black Hole Dynamics & Kerr Geodesic Solver', () => {
     const fluxReceding = accretionDiskIntensity(5, 5, 0.9, 78);
     expect(fluxApproaching).toBeGreaterThan(fluxReceding);
   });
+
+  it('integrates bound massive-particle Schwarzschild rosette orbits with positive perihelion advance', () => {
+    const trace = integrateEquatorialGeodesic({
+      spin: 0,
+      particleType: 'massive',
+      energy: 0.966,
+      impactParameter: 3.92,
+      rStart: 14,
+      rEscape: 24,
+      maxSteps: 6000,
+    });
+
+    expect(trace.particleType).toBe('massive');
+    expect(trace.outcome).toBe('orbiting');
+    expect(trace.radialOrbitsCompleted).toBeGreaterThanOrEqual(2);
+    expect(trace.periapsisPoints.length).toBeGreaterThanOrEqual(3);
+    expect(trace.periapsisPrecessionRad).toBeGreaterThan(0);
+    expect(trace.periapsisPrecessionDeg).toBeGreaterThan(5);
+    expect(trace.minRadius).toBeGreaterThan(2.0);
+    expect(trace.apoapsisRadius).toBeGreaterThan(trace.minRadius);
+  });
 });

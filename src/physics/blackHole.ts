@@ -24,6 +24,13 @@ export interface GeodesicPoint {
   dr: number;
 }
 
+export interface PeriapsisMarker {
+  x: number;
+  y: number;
+  r: number;
+  phi: number;
+}
+
 export type GeodesicOutcome = 'captured' | 'escaped' | 'orbiting';
 
 export interface GeodesicTrace {
@@ -31,7 +38,12 @@ export interface GeodesicTrace {
   particleType: 'photon' | 'massive';
   outcome: GeodesicOutcome;
   minRadius: number;
+  apoapsisRadius: number;
   deflectionAngleRad: number;
+  periapsisPrecessionRad: number; // Average apsidal advance Delta_phi per radial orbit (rad)
+  periapsisPrecessionDeg: number;
+  radialOrbitsCompleted: number;
+  periapsisPoints: PeriapsisMarker[];
   points: GeodesicPoint[];
 }
 
@@ -50,13 +62,11 @@ export function computeKerrLandmarks(rawSpin: number): KerrLandmarks {
   const innerHorizon = 1 - rootOneMinusA2;
   const ergosphereEq = 2;
 
-  // Bardeen, Press & Teukolsky (1972) photon orbits
   const photonSpherePrograde =
     2 * (1 + Math.cos((2 / 3) * Math.acos(clampFinite(-a, -1, 1, 0))));
   const photonSphereRetrograde =
     2 * (1 + Math.cos((2 / 3) * Math.acos(clampFinite(a, -1, 1, 0))));
 
-  // Bardeen, Press & Teukolsky (1972) ISCO
   const cbrtOneMinusA2 = Math.cbrt(Math.max(0, 1 - a * a));
   const z1 = 1 + cbrtOneMinusA2 * (Math.cbrt(1 + a) + Math.cbrt(Math.max(0, 1 - a)));
   const z2 = Math.sqrt(3 * a * a + z1 * z1);
@@ -66,12 +76,8 @@ export function computeKerrLandmarks(rawSpin: number): KerrLandmarks {
 
   const horizonOmega = safeDiv(a, 2 * eventHorizon, 1e-12, 0);
 
-  // Critical impact parameter for equatorial prograde/retrograde photons:
-  // b_c = L_z / E at unstable circular photon orbit r_ph:
-  // From R(r_ph) = 0 and R'(r_ph) = 0:
   const calcCriticalB = (rPh: number, sign: 1 | -1): number => {
     if (a < 1e-9) return sign * 3 * Math.sqrt(3);
-    // Exact equatorial formula: xi = -(r^2(r-3) + a^2(r+1)) / (a(r-1))
     const denom = a * (rPh - 1);
     if (Math.abs(denom) < 1e-9) return sign * 3 * Math.sqrt(3);
     return -(rPh * rPh * (rPh - 3) + a * a * (rPh + 1)) / denom;
@@ -107,7 +113,6 @@ export function frameDraggingOmega(r: number, rawSpin: number): number {
 
 /**
  * Gravitational redshift factor (1 + z) at radius r in equatorial Kerr spacetime.
- * Static observer exists for r > 2M; ZAMO observer exists for all r > r_+.
  */
 export function gravitationalRedshift(
   r: number,
@@ -135,7 +140,7 @@ export function gravitationalRedshift(
  * Radial effective potential R(r) and dR/dr for equatorial Kerr geodesics.
  * deltaMass = 0 for photons (null), 1 for massive particles (timelike).
  */
-function radialPotentialAndDeriv(
+export function radialPotentialAndDeriv(
   r: number,
   a: number,
   E: number,
@@ -243,19 +248,66 @@ function rk4Step(
   };
 }
 
+/**
+ * Locates a physically allowed starting radius (R(r) >= 0) for massive particles
+ * when the requested rStart exceeds the apoapsis of a bound orbit (E < 1).
+ */
+function findAllowedMassiveStart(
+  rStart: number,
+  rMinHorizon: number,
+  a: number,
+  E: number,
+  Lz: number
+): { r0: number; dr0: number } {
+  const { R: R0 } = radialPotentialAndDeriv(rStart, a, E, Lz, 1);
+  if (R0 >= 0) {
+    return { r0: rStart, dr0: -Math.sqrt(R0) / (rStart * rStart) };
+  }
+
+  // Scan inward from rStart down to near horizon to find outer turning point (apoapsis)
+  const scanN = 120;
+  let prevR = rStart;
+  let prevPot = R0;
+  for (let i = 1; i <= scanN; i++) {
+    const r = rStart - ((rStart - (rMinHorizon + 0.25)) * i) / scanN;
+    const { R } = radialPotentialAndDeriv(r, a, E, Lz, 1);
+    if (prevPot < 0 && R >= 0) {
+      // Bisect turning point R(r_a) = 0, then step slightly inward so dr0 < 0
+      let lo = r;
+      let hi = prevR;
+      for (let k = 0; k < 28; k++) {
+        const mid = 0.5 * (lo + hi);
+        if (radialPotentialAndDeriv(mid, a, E, Lz, 1).R >= 0) {
+          lo = mid;
+        } else {
+          hi = mid;
+        }
+      }
+      const rSafe = Math.max(rMinHorizon + 0.25, lo - 1e-4);
+      const RInside = Math.max(0, radialPotentialAndDeriv(rSafe, a, E, Lz, 1).R);
+      return { r0: rSafe, dr0: -Math.sqrt(RInside) / (rSafe * rSafe) };
+    }
+    prevR = r;
+    prevPot = R;
+  }
+
+  return { r0: rStart, dr0: 0 };
+}
+
 export interface IntegrateGeodesicOptions {
   spin: number;
   impactParameter: number; // L_z for photons (at E=1), or angular momentum L_z for massive
   particleType?: 'photon' | 'massive';
   rStart?: number;
   yOffset?: number;
-  energy?: number; // For massive particle (default 1.015)
+  energy?: number; // For massive particle (e.g. 0.965 bound rosette, 1.015 unbound)
   maxSteps?: number;
   rEscape?: number;
 }
 
 /**
  * Integrates a single equatorial Kerr geodesic using 4th-order Runge-Kutta (RK4).
+ * Supports both null photon rays (delta=0) and massive timelike rosette/zoom-whirl orbits (delta=1).
  */
 export function integrateEquatorialGeodesic(
   options: IntegrateGeodesicOptions
@@ -268,34 +320,37 @@ export function integrateEquatorialGeodesic(
   const b = clampFinite(options.impactParameter, -25, 25, 6);
   const rStart = clampFinite(options.rStart ?? 24, 4, 40, 24);
   const rEscape = clampFinite(options.rEscape ?? 26, rStart + 1, 60, 26);
-  const maxSteps = clampFinite(options.maxSteps ?? 1400, 100, 5000, 1400);
+  const defaultSteps = particleType === 'massive' ? 4200 : 1400;
+  const maxSteps = clampFinite(options.maxSteps ?? defaultSteps, 100, 12000, defaultSteps);
 
   let E = 1;
   let Lz = b;
   let r0 = rStart;
   let phi0 = 0;
+  let dr0 = 0;
 
   if (particleType === 'photon') {
-    // Launch horizontally from x0 = rStart, y0 = b (or perpendicular impact parameter b)
-    // Using exact asymptotic initial conditions at (x0 = sqrt(r0^2 - b^2), y0 = b)
     const x0 = Math.sqrt(Math.max(4, rStart * rStart - b * b));
     r0 = Math.hypot(x0, b);
     phi0 = Math.atan2(b, x0);
     E = 1;
     Lz = b;
+    const { R: R0 } = radialPotentialAndDeriv(r0, a, E, Lz, 0);
+    dr0 = R0 > 0 ? -Math.sqrt(R0) / (r0 * r0) : 0;
   } else {
-    E = clampFinite(options.energy ?? 1.015, 0.88, 2.0, 1.015);
-    r0 = clampFinite(options.rStart ?? 16, landmarks.eventHorizon + 1.5, 35, 16);
+    E = clampFinite(options.energy ?? 0.968, 0.85, 2.0, 0.968);
+    const reqStart = clampFinite(options.rStart ?? 14, landmarks.eventHorizon + 1.2, 35, 14);
     phi0 = 0;
     Lz = b;
+    const init = findAllowedMassiveStart(reqStart, landmarks.eventHorizon, a, E, Lz);
+    r0 = init.r0;
+    dr0 = init.dr0;
   }
-
-  const { R: R0 } = radialPotentialAndDeriv(r0, a, E, Lz, deltaMass);
-  const dr0 = R0 > 0 ? -Math.sqrt(R0) / (r0 * r0) : 0;
 
   let state: GeodesicState = { t: 0, r: r0, dr: dr0, phi: phi0 };
   let lambda = 0;
   let minRadius = r0;
+  let apoapsisRadius = r0;
   let outcome: GeodesicOutcome = 'orbiting';
 
   const points: GeodesicPoint[] = [
@@ -310,10 +365,13 @@ export function integrateEquatorialGeodesic(
     },
   ];
 
+  const periapsisPoints: PeriapsisMarker[] = [];
   const captureRadius = landmarks.eventHorizon * 1.025;
+  const recordStride = particleType === 'massive' && maxSteps > 2400 ? 3 : 2;
+
+  let prevState = state;
 
   for (let step = 0; step < maxSteps; step++) {
-    // Adaptive affine step size: smaller near the horizon/photon sphere
     const speedScale = 1 + Math.abs(state.dr) + state.r * 0.05;
     const h = clampFinite((0.06 * state.r) / speedScale, 0.015, 0.25, 0.05);
 
@@ -327,11 +385,42 @@ export function integrateEquatorialGeodesic(
       break;
     }
 
+    // Detect periapsis passage (dr crosses from < 0 to >= 0 outside horizon)
+    if (
+      particleType === 'massive' &&
+      prevState.dr < 0 &&
+      next.dr >= 0 &&
+      state.r > captureRadius * 1.05
+    ) {
+      // Linearly interpolate exact dr = 0 crossing between state and next
+      const frac = clampFinite(
+        safeDiv(-state.dr, next.dr - state.dr, 1e-12, 0.5),
+        0,
+        1,
+        0.5
+      );
+      const rp = state.r + frac * (next.r - state.r);
+      const phip = state.phi + frac * (next.phi - state.phi);
+      if (
+        periapsisPoints.length === 0 ||
+        Math.abs(phip - periapsisPoints[periapsisPoints.length - 1].phi) > 1.2
+      ) {
+        periapsisPoints.push({
+          x: rp * Math.cos(phip),
+          y: rp * Math.sin(phip),
+          r: rp,
+          phi: phip,
+        });
+      }
+    }
+
     lambda += h;
+    prevState = state;
     state = next;
     if (state.r < minRadius) minRadius = state.r;
+    if (state.r > apoapsisRadius) apoapsisRadius = state.r;
 
-    if (step % 2 === 0 || state.r <= captureRadius || state.r >= rEscape) {
+    if (step % recordStride === 0 || state.r <= captureRadius || state.r >= rEscape) {
       points.push({
         lambda,
         t: state.t,
@@ -353,17 +442,40 @@ export function integrateEquatorialGeodesic(
     }
   }
 
-  // Compute total angular deflection for photon
   const finalPhi = state.phi;
   const deflectionAngleRad =
-    particleType === 'photon' ? Math.abs(Math.abs(finalPhi - phi0) - Math.PI) : Math.abs(finalPhi - phi0);
+    particleType === 'photon'
+      ? Math.abs(Math.abs(finalPhi - phi0) - Math.PI)
+      : Math.abs(finalPhi - phi0);
+
+  // Average relativistic periapsis precession Delta_phi = |phi_{k+1} - phi_k| - 2*pi per radial orbit
+  let periapsisPrecessionRad = 0;
+  const radialOrbitsCompleted = Math.max(0, periapsisPoints.length - 1);
+  if (radialOrbitsCompleted >= 1) {
+    let sumAdvance = 0;
+    for (let k = 0; k < radialOrbitsCompleted; k++) {
+      const dPhiOrbit = Math.abs(periapsisPoints[k + 1].phi - periapsisPoints[k].phi);
+      sumAdvance += dPhiOrbit - 2 * Math.PI;
+    }
+    periapsisPrecessionRad = sumAdvance / radialOrbitsCompleted;
+  }
 
   return {
     impactParameter: b,
     particleType,
     outcome,
     minRadius: clampFinite(minRadius, 0, 100, r0),
-    deflectionAngleRad: clampFinite(deflectionAngleRad, 0, 50, 0),
+    apoapsisRadius: clampFinite(apoapsisRadius, 0, 100, r0),
+    deflectionAngleRad: clampFinite(deflectionAngleRad, 0, 200, 0),
+    periapsisPrecessionRad: clampFinite(periapsisPrecessionRad, -20, 40, 0),
+    periapsisPrecessionDeg: clampFinite(
+      (periapsisPrecessionRad * 180) / Math.PI,
+      -1200,
+      2400,
+      0
+    ),
+    radialOrbitsCompleted,
+    periapsisPoints,
     points,
   };
 }
@@ -409,7 +521,6 @@ export function computeKerrShadowContour(
   const cosT = Math.cos(incRad);
 
   if (a < 1e-4) {
-    // Exact Schwarzschild shadow circle of radius 3 * sqrt(3) M
     const rCrit = 3 * Math.sqrt(3);
     const pts: ShadowPoint[] = [];
     for (let i = 0; i <= 120; i++) {
@@ -456,8 +567,7 @@ export function computeKerrShadowContour(
 }
 
 /**
- * Computes relativistic Doppler beaming factor g^4 for an accretion disk pixel at radius r
- * and azimuthal screen angle phi (where approaching side has sin(phi) < 0 or > 0).
+ * Computes relativistic Doppler beaming factor g^3.2 for an accretion disk pixel at radius r.
  */
 export function accretionDiskIntensity(
   r: number,
@@ -470,23 +580,19 @@ export function accretionDiskIntensity(
   const rOut = 16.5;
   if (r < rIn || r > rOut) return 0;
 
-  // Radial emissivity profile peaking just outside ISCO
   const radialProfile =
     Math.pow(rIn / r, 2.2) * Math.max(0, 1 - Math.sqrt(rIn / r) * 0.65);
 
-  // Keplerian angular velocity in Kerr: Omega = 1 / (r^(3/2) + a)
   const omegaK = 1 / (Math.pow(r, 1.5) + landmarks.spin);
   const vOrb = clampFinite(omegaK * r, 0, 0.85, 0.3);
   const sinInc = Math.sin((clampFinite(inclinationDeg, 5, 89, 78) * Math.PI) / 180);
 
-  // Approaching side on left (screenX < 0) gets boosted, receding side (screenX > 0) gets dimmed
   const cosAzimuth = clampFinite(-screenX / Math.max(r, 0.1), -1, 1, 0);
   const gammaLorentz = 1 / Math.sqrt(Math.max(0.05, 1 - vOrb * vOrb));
   const gravRedshift = Math.sqrt(Math.max(0.05, 1 - 2 / Math.max(r, 2.05)));
   const doppler = 1 / (gammaLorentz * (1 - vOrb * sinInc * cosAzimuth));
   const g = clampFinite(gravRedshift * doppler, 0.2, 2.6, 1);
 
-  // Relativistic bolometric flux scales as g^3.5..g^4
   const flux = radialProfile * Math.pow(g, 3.2);
   return clampFinite(flux, 0, 4.0, 0);
 }

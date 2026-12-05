@@ -2,8 +2,10 @@ import { describe, expect, it } from 'vitest';
 import {
   analyzeLensing,
   computeCriticalAndCaustics,
+  computeFermatContours,
   DEFAULT_LENS_PARAMS,
   deflectionAngle,
+  fermatPotential,
   findLensedImages,
   lensJacobian,
   rayTrace,
@@ -136,5 +138,43 @@ describe('Gravitational Lensing Solver', () => {
     expect(Number.isFinite(jac.mu)).toBe(true);
     expect(Number.isFinite(sb)).toBe(true);
     expect(curves.criticalCurves.length).toBeGreaterThan(0);
+  });
+
+  it('computes NFW dark matter halo radial deflection convergence and Fermat potential contours', () => {
+    const nfwParams = {
+      ...DEFAULT_LENS_PARAMS,
+      profile: 'nfw' as const,
+      thetaE: 1.25,
+      nfwScaleTheta: 0.85,
+      betaX: 0.12,
+      betaY: 0.04,
+    };
+
+    // Radial deflection converges to 0 as r -> 0 and decreases toward 0 at large r >> theta_s
+    const alphaInner = deflectionAngle(0.01, 0, nfwParams);
+    const alphaEinstein = deflectionAngle(1.25, 0, nfwParams);
+    const alphaFar = deflectionAngle(15, 0, nfwParams);
+    const alphaVeryFar = deflectionAngle(30, 0, nfwParams);
+
+    expect(Math.hypot(alphaInner.x, alphaInner.y)).toBeLessThan(0.25);
+    expect(Math.hypot(alphaEinstein.x, alphaEinstein.y)).toBeCloseTo(1.25, 5);
+    expect(Math.hypot(alphaVeryFar.x, alphaVeryFar.y)).toBeLessThan(
+      Math.hypot(alphaFar.x, alphaFar.y)
+    );
+
+    const summary = analyzeLensing(nfwParams);
+    expect(summary.nfwKappaS).toBeGreaterThan(0);
+    // Inside radial caustic, NFW produces 3 images (min, saddle, central max)
+    expect(summary.images.length).toBeGreaterThanOrEqual(3);
+    for (const im of summary.images) {
+      const traced = rayTrace(im.x, im.y, nfwParams);
+      expect(traced.x).toBeCloseTo(nfwParams.betaX, 4);
+      expect(traced.y).toBeCloseTo(nfwParams.betaY, 4);
+      expect(Number.isFinite(fermatPotential(im.x, im.y, nfwParams))).toBe(true);
+    }
+
+    const contours = computeFermatContours(nfwParams, summary.images, 2.5, 40);
+    expect(contours.length).toBeGreaterThan(5);
+    expect(contours.some((c) => c.segments.length > 0)).toBe(true);
   });
 });

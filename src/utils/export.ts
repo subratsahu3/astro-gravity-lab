@@ -20,6 +20,11 @@ export function exportJSON(filename: string, payload: unknown): void {
   triggerDownload(blob, filename.endsWith('.json') ? filename : `${filename}.json`);
 }
 
+export function exportMarkdown(filename: string, markdownContent: string): void {
+  const blob = new Blob([markdownContent], { type: 'text/markdown;charset=utf-8' });
+  triggerDownload(blob, filename.endsWith('.md') ? filename : `${filename}.md`);
+}
+
 export function exportCSV(
   filename: string,
   headers: string[],

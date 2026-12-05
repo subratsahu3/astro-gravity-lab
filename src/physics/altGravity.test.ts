@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  autoFitGravityModel,
   bransDickeGamma,
   computeRotationCurve,
   DEFAULT_A0_MPS2,
@@ -73,5 +74,28 @@ describe('Alternative Gravity vs General Relativity Solver', () => {
     expect(Number.isFinite(pt.vMond)).toBe(true);
     expect(Number.isFinite(pt.vYukawa)).toBe(true);
     expect(Number.isFinite(pt.vBransDicke)).toBe(true);
+  });
+
+  it('auto-fit optimizer reduces chi2_nu for NFW, MOND, and Yukawa and computes BIC comparison', () => {
+    const perturbed = {
+      ...DEFAULT_ALT_GRAVITY_PARAMS,
+      presetId: 'dwarf-spiral' as const,
+      a0Mps2: 2.3e-10,
+      yukawaAlpha: 0.15,
+      yukawaLambdaKpc: 30,
+      nfwMVirMsun: 4e11,
+      nfwConcentration: 5,
+    };
+
+    const fit = autoFitGravityModel(perturbed, 'all');
+    expect(fit.afterChi2.grNfw).toBeLessThan(fit.beforeChi2.grNfw);
+    expect(fit.afterChi2.mond).toBeLessThan(fit.beforeChi2.mond);
+    expect(fit.afterChi2.yukawa).toBeLessThan(fit.beforeChi2.yukawa);
+    expect(fit.bicComparison).toHaveLength(5);
+    expect(fit.bicComparison[0].deltaBic).toBe(0);
+    for (const row of fit.bicComparison) {
+      expect(Number.isFinite(row.bic)).toBe(true);
+      expect(Number.isFinite(row.chi2Reduced)).toBe(true);
+    }
   });
 });

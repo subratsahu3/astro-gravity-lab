@@ -6,18 +6,23 @@ import {
   Pause,
   Play,
   RotateCcw,
+  Wand2,
 } from 'lucide-react';
 import {
   AltGravityParams,
+  autoFitGravityModel,
   computeRotationCurve,
   DEFAULT_ALT_GRAVITY_PARAMS,
   evaluatePpnBenchmarks,
   evaluateRotationAtRadius,
+  FitModelKind,
   GALAXY_PRESETS,
   GalaxyPresetId,
+  getEffectiveNfwVirial,
   PPN_TARGETS,
 } from '../physics/altGravity';
 import { exportCanvasPNG, exportCSV, exportJSON } from '../utils/export';
+import { SnapshotDraft } from '../utils/notebook';
 import { useCanvasDPR } from '../utils/useCanvasDPR';
 
 interface SeriesToggle {
@@ -28,7 +33,13 @@ interface SeriesToggle {
   bransDicke: boolean;
 }
 
-export const AltGravityModule: React.FC = () => {
+interface AltGravityModuleProps {
+  snapshotGetterRef?: React.MutableRefObject<(() => SnapshotDraft) | null>;
+}
+
+export const AltGravityModule: React.FC<AltGravityModuleProps> = ({
+  snapshotGetterRef,
+}) => {
   const [params, setParams] = useState<AltGravityParams>(DEFAULT_ALT_GRAVITY_PARAMS);
   const [ppnTargetId, setPpnTargetId] = useState<string>(PPN_TARGETS[0].id);
   const [visible, setVisible] = useState<SeriesToggle>({
@@ -40,13 +51,15 @@ export const AltGravityModule: React.FC = () => {
   });
   const [isPlaying, setIsPlaying] = useState(false);
   const [probeRFraction, setProbeRFraction] = useState(0.45);
+  const [fitNote, setFitNote] = useState<string | null>(null);
 
   const chartWrapRef = useRef<HTMLDivElement | null>(null);
   const chartCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const dims = useCanvasDPR(chartWrapRef, 1.42);
 
   const preset = GALAXY_PRESETS[params.presetId];
-  const { curve, chi2 } = useMemo(() => computeRotationCurve(params, 90), [params]);
+  const { curve, chi2, bic } = useMemo(() => computeRotationCurve(params, 90), [params]);
+  const nfwVirial = useMemo(() => getEffectiveNfwVirial(params), [params]);
 
   const probeRKpc = useMemo(
     () => 0.4 + probeRFraction * (preset.rMaxKpc - 0.4),
@@ -71,6 +84,42 @@ export const AltGravityModule: React.FC = () => {
       ),
     [params.omegaBD, ppnTarget, params.yukawaAlpha, params.yukawaLambdaKpc]
   );
+
+  useEffect(() => {
+    if (!snapshotGetterRef) return;
+    snapshotGetterRef.current = () => ({
+      module: 'altgravity',
+      title: `${preset.name} (BIC Best: ${bic[0]?.label ?? 'GR+NFW'})`,
+      parameters: {
+        galaxyPreset: params.presetId,
+        a0_1e10_mps2: Number((params.a0Mps2 * 1e10).toFixed(3)),
+        nfw_Mvir_Msun: Number(nfwVirial.mVirMsun.toExponential(2)),
+        nfw_concentration: Number(nfwVirial.concentration.toFixed(2)),
+        yukawaAlpha: params.yukawaAlpha,
+        yukawaLambdaKpc: params.yukawaLambdaKpc,
+        omegaBD: params.omegaBD,
+      },
+      metrics: {
+        chi2_grNfw: Number(chi2.grNfw.toFixed(3)),
+        chi2_mond: Number(chi2.mond.toFixed(3)),
+        chi2_yukawa: Number(chi2.yukawa.toFixed(3)),
+        best_BIC_model: bic[0]?.model ?? 'grNfw',
+        cassiniPass: ppnResult.cassiniPass ? 'PASS' : 'VIOLATED',
+      },
+    });
+  }, [snapshotGetterRef, params, preset.name, nfwVirial, chi2, bic, ppnResult.cassiniPass]);
+
+  const handleAutoFit = (target: FitModelKind | 'all') => {
+    const res = autoFitGravityModel(params, target);
+    setParams(res.fittedParams);
+    const labelMap: Record<FitModelKind | 'all', string> = {
+      nfw: `NFW fit χ²_ν: ${res.beforeChi2.grNfw.toFixed(2)} → ${res.afterChi2.grNfw.toFixed(2)}`,
+      mond: `MOND fit χ²_ν: ${res.beforeChi2.mond.toFixed(2)} → ${res.afterChi2.mond.toFixed(2)}`,
+      yukawa: `Yukawa fit χ²_ν: ${res.beforeChi2.yukawa.toFixed(2)} → ${res.afterChi2.yukawa.toFixed(2)}`,
+      all: `All models fitted • Best BIC: ${res.bicComparison[0].label}`,
+    };
+    setFitNote(labelMap[target]);
+  };
 
   // Radial probe scan animation
   useEffect(() => {
@@ -308,6 +357,7 @@ export const AltGravityModule: React.FC = () => {
                   setIsPlaying(false);
                   setParams(DEFAULT_ALT_GRAVITY_PARAMS);
                   setProbeRFraction(0.45);
+                  setFitNote(null);
                 }}
               >
                 <RotateCcw size={14} />
@@ -360,6 +410,87 @@ export const AltGravityModule: React.FC = () => {
               <div className="stat-val tabular-nums" style={{ color: '#fda4af' }}>
                 {chi2.newton.toFixed(2)}
               </div>
+            </div>
+          </div>
+
+          {/* One-Click Auto-Fit & BIC Model Selection */}
+          <div style={{ marginTop: 14, paddingTop: 12, borderTop: '1px solid var(--border-subtle)' }}>
+            <div className="card-header" style={{ marginBottom: 8 }}>
+              <h3 className="card-title" style={{ fontSize: '0.88rem' }}>
+                <Wand2 size={15} color="#a78bfa" />
+                Auto-Fit Optimizer &amp; BIC Model Selection
+              </h3>
+              <div className="toolbar">
+                <button
+                  type="button"
+                  className="btn btn-primary btn-chip"
+                  onClick={() => handleAutoFit('all')}
+                >
+                  <Wand2 size={12} />
+                  Auto-Fit All
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-chip"
+                  onClick={() => handleAutoFit('nfw')}
+                >
+                  Fit NFW (M_vir, c)
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-chip"
+                  onClick={() => handleAutoFit('mond')}
+                >
+                  Fit MOND a₀
+                </button>
+                <button
+                  type="button"
+                  className="btn btn-chip"
+                  onClick={() => handleAutoFit('yukawa')}
+                >
+                  Fit Yukawa (α, λ)
+                </button>
+              </div>
+            </div>
+
+            {fitNote && (
+              <div className="badge badge-pass" style={{ marginBottom: 8 }}>
+                {fitNote}
+              </div>
+            )}
+
+            <div className="data-table-wrap">
+              <table className="data-table tabular-nums">
+                <thead>
+                  <tr>
+                    <th>Model</th>
+                    <th>k</th>
+                    <th>χ²_ν</th>
+                    <th>BIC = χ² + k ln N</th>
+                    <th>ΔBIC</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {bic.map((row, idx) => (
+                    <tr key={row.model}>
+                      <td>
+                        {row.label}
+                        {idx === 0 && (
+                          <span className="badge badge-pass" style={{ marginLeft: 6 }}>
+                            Preferred
+                          </span>
+                        )}
+                      </td>
+                      <td className="mono">{row.kParams}</td>
+                      <td className="mono">{row.chi2Reduced.toFixed(2)}</td>
+                      <td className="mono">{row.bic.toFixed(2)}</td>
+                      <td className="mono">
+                        {row.deltaBic === 0 ? '0.00' : `+${row.deltaBic.toFixed(2)}`}
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
             </div>
           </div>
         </div>
@@ -477,12 +608,15 @@ export const AltGravityModule: React.FC = () => {
                 id="galaxy-preset"
                 className="select-input"
                 value={params.presetId}
-                onChange={(e) =>
+                onChange={(e) => {
+                  setFitNote(null);
                   setParams((p) => ({
                     ...p,
                     presetId: e.target.value as GalaxyPresetId,
-                  }))
-                }
+                    nfwMVirMsun: undefined,
+                    nfwConcentration: undefined,
+                  }));
+                }}
               >
                 <option value="milky-way">Milky Way-like Sb Spiral</option>
                 <option value="dwarf-spiral">Dwarf LSB Spiral (DDO 154-like)</option>
@@ -540,6 +674,47 @@ export const AltGravityModule: React.FC = () => {
                     setParams((p) => ({
                       ...p,
                       yukawaLambdaKpc: parseFloat(e.target.value),
+                    }))
+                  }
+                />
+              </div>
+            </div>
+
+            <div className="control-group">
+              <div className="control-label">
+                <span>NFW Virial Mass log₁₀(M_vir / M☉) &amp; Concentration c</span>
+                <span className="control-value">
+                  {nfwVirial.mVirMsun.toExponential(2)} M☉ | c={nfwVirial.concentration.toFixed(1)}
+                </span>
+              </div>
+              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 8 }}>
+                <input
+                  type="range"
+                  min={9.5}
+                  max={13.5}
+                  step={0.05}
+                  value={Math.log10(Math.max(1e9, nfwVirial.mVirMsun))}
+                  onChange={(e) =>
+                    setParams((p) => ({
+                      ...p,
+                      nfwScaleFactor: 1.0,
+                      nfwMVirMsun: Math.pow(10, parseFloat(e.target.value)),
+                      nfwConcentration: nfwVirial.concentration,
+                    }))
+                  }
+                />
+                <input
+                  type="range"
+                  min={2.5}
+                  max={30}
+                  step={0.5}
+                  value={nfwVirial.concentration}
+                  onChange={(e) =>
+                    setParams((p) => ({
+                      ...p,
+                      nfwScaleFactor: 1.0,
+                      nfwMVirMsun: Math.max(1e9, nfwVirial.mVirMsun),
+                      nfwConcentration: parseFloat(e.target.value),
                     }))
                   }
                 />
